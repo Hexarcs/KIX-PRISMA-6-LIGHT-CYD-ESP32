@@ -346,6 +346,31 @@ All requests authenticate with the `X-Api-Key` header.
 For a full walkthrough (ASCII diagrams, function reference, security notes), see
 [`architecture.md`](architecture.md) (EN) or [`arquitetura.md`](arquitetura.md) (PT-BR).
 
+### LN Pocket Droid support
+
+The `.ino` was modified to support **LN Pocket Droid**: the phone app mimics
+the LNbits API on port `5000` and translates calls to phoenixd. The ESP32 does
+**not** talk directly to the phoenixd port `9740`.
+
+- Full HTTP URL with the phone's local IP on the **same Wi-Fi network** as the
+  board, e.g. `http://192.168.1.129:5000/api/v1/payments`. Giving only the base
+  (`http://192.168.1.129:5000`) also works: the firmware completes the
+  `/api/v1/payments` path.
+- The `X-Api-Key` header carries the key configured in LN Pocket Droid.
+- **Invoice and check work** (`POST /api/v1/payments` and
+  `GET /api/v1/payments/{hash}`, `paid` field).
+- **Balance does not work**: the Droid is receive-only and offers no
+  `/api/v1/wallet`/`balance_msat`; the balance command shows a clear message.
+- A Tailscale `100.x` IP is **not** reachable from the board (it is not on the
+  Tailscale network); use the phone's local IP.
+- Current defaults are test values (IP above and key `testes123`) and must be
+  changed before production, via the config portal. A one-time config
+  migration (`cfg_ver=1`) writes these defaults while preserving saved Wi-Fi.
+- Serial output is verbose for diagnostics (URL, network state, HTTP time and
+  code, hints on transport errors), with the key masked. On local HTTP calls
+  Bluetooth stays on; it is only turned off for HTTPS/TLS.
+
+
 ---
 
 ## License

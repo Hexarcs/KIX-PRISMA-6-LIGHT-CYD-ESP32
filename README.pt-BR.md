@@ -351,6 +351,31 @@ Para um passo a passo completo (diagramas ASCII, referência de funções, notas
 segurança), veja [`architecture.md`](architecture.md) (EN) ou
 [`arquitetura.md`](arquitetura.md) (PT-BR).
 
+### Suporte ao LN Pocket Droid
+
+O `.ino` foi modificado para suportar o **LN Pocket Droid**: o app no celular
+imita a API do LNbits na porta `5000` e traduz as chamadas para o phoenixd.
+O ESP32 **não** fala direto com a porta `9740` do phoenixd.
+
+- URL completa em HTTP, com o IP local do celular na **mesma rede Wi-Fi** da
+  placa, por exemplo `http://192.168.1.129:5000/api/v1/payments`. Informar só
+  a base (`http://192.168.1.129:5000`) também funciona: o firmware completa o
+  caminho `/api/v1/payments`.
+- O header `X-Api-Key` leva a chave configurada no LN Pocket Droid.
+- **Invoice e check funcionam** (`POST /api/v1/payments` e
+  `GET /api/v1/payments/{hash}`, campo `paid`).
+- **Saldo não funciona**: o Droid é receive-only e não oferece
+  `/api/v1/wallet`/`balance_msat`; o comando de saldo mostra mensagem clara.
+- IP Tailscale `100.x` **não** é alcançável pela placa (ela não está na rede
+  Tailscale); use o IP local do celular.
+- Padrões atuais são de teste (IP acima e chave `testes123`) e devem ser
+  trocados antes de produção, pelo portal de configuração. Uma migração única
+  de configuração (`cfg_ver=1`) grava esses padrões preservando o Wi-Fi salvo.
+- A serial ficou verbosa para diagnóstico (URL, estado da rede, tempo e código
+  HTTP, dicas em erro de transporte), com a chave mascarada. Em chamadas HTTP
+  locais o Bluetooth é mantido ligado; ele só é desligado para HTTPS/TLS.
+
+
 ---
 
 ## Licença

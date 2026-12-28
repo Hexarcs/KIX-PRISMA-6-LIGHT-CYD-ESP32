@@ -24,9 +24,11 @@ const char* password = "SUA_SENHA";
 const char* WIFI_AP_SSID = "KIX-POS-Setup";
 const char* WIFI_AP_PASS = "kixpos123";
 
-String lnbits_url = "https://SEU_DOMINIO/api/v1/payments";
-String lnbits_wallet_url = "https://SEU_DOMINIO/api/v1/wallet";
-String lnbits_api_key = "SUA_CHAVE_API_LNBITS";
+const char* LNBITS_URL_PADRAO = "http://192.168.1.129:5000/api/v1/payments";
+String lnbits_url = LNBITS_URL_PADRAO;
+String lnbits_wallet_url = "http://192.168.1.129:5000/api/v1/wallet";
+const char* LNBITS_API_KEY_PADRAO = "testes123"; // chave de teste do LN Pocket Droid; troque em producao
+String lnbits_api_key = LNBITS_API_KEY_PADRAO;
 
 /* --- DEFINIÇÕES DE PINOS DO TOUCH RESISTIVO (XPT2046 / CYD ESP32-2432S028) --- */
 #define XPT2046_IRQ  36
@@ -108,9 +110,15 @@ void mostrarInformacoesSistema(Print& out = Serial);
 void iniciarConfiguracaoWiFi();
 void carregarConfigLNbits();
 void salvarConfigLNbits();
+String normalizarUrlPagamentos(String url);
+String derivarUrlWallet(const String& urlPagamentos);
+bool servidorEhLnPocketDroid();
+String chaveMascarada();
+void logRedeAntesChamada(const char* tag);
+void logResultadoHttp(const char* tag, int code, unsigned long inicioMs);
 void iniciarBluetooth();
 void alternarBluetooth();
-void desligarBTParaTLS(bool avisarVoltar10s = false);
+void desligarBTParaTLS(bool avisarVoltar10s = false, const String& url = "");
 void solicitarInvoice(int sats, bool origemBT);
 void reportarStatusInvoiceBT();
 void agendarResultadoBT(const String& msg);
@@ -496,7 +504,7 @@ void iniciarConfiguracaoWiFi() {
   novoPin.trim();
 
   if (novaUrl.length() > 0 && novaUrl.startsWith("http")) {
-    lnbits_url = novaUrl;
+    lnbits_url = normalizarUrlPagamentos(novaUrl);
   }
   if (novaKey.length() > 0) {
     lnbits_api_key = novaKey;
@@ -510,7 +518,7 @@ void iniciarConfiguracaoWiFi() {
 
   salvarConfigLNbits();
   Serial.print("[WIFI] URL: "); Serial.println(lnbits_url);
-  Serial.print("[WIFI] KEY: "); Serial.println(lnbits_api_key);
+  Serial.print("[WIFI] KEY: "); Serial.println(chaveMascarada());
   Serial.print("[WIFI] PIN BT (salvo, nao aplicado no core 3.x): "); Serial.println(bt_pin);
 
   if (WiFi.status() == WL_CONNECTED) {
@@ -526,6 +534,68 @@ void iniciarConfiguracaoWiFi() {
   desenharTelaTeclado();
 }
 
+
+/* --- SUPORTE AO LN POCKET DROID / DIAGNOSTICO --- */
+// O LN Pocket Droid imita a API do LNbits na porta 5000 do celular e traduz
+// para o phoenixd. O ESP32 nao fala direto com a porta 9740 do phoenixd.
+// Normaliza a URL de pagamentos: aceita base, .../api/v1 ou URL completa.
+String normalizarUrlPagamentos(String url) {
+  url.trim();
+  while (url.endsWith("/")) url.remove(url.length() - 1);
+  if (url.endsWith("/api/v1/payments")) return url;
+  if (url.endsWith("/api/v1")) return url + "/payments";
+  return url + "/api/v1/payments";
+}
+
+String derivarUrlWallet(const String& urlPagamentos) {
+  String url = normalizarUrlPagamentos(urlPagamentos);
+  if (url.endsWith("/payments")) {
+    url.remove(url.length() - String("/payments").length());
+    return url + "/wallet";
+  }
+  return url;
+}
+
+// Heuristica do servidor local do Droid: HTTP na porta 5000.
+bool servidorEhLnPocketDroid() {
+  return lnbits_url.startsWith("http://") && lnbits_url.indexOf(":5000/") > 0;
+}
+
+String chaveMascarada() {
+  int n = lnbits_api_key.length();
+  if (n <= 4) return "****(len=" + String(n) + ")";
+  return lnbits_api_key.substring(0, 2) + "****" +
+         lnbits_api_key.substring(n - 2) + "(len=" + String(n) + ")";
+}
+
+void logRedeAntesChamada(const char* tag) {
+  Serial.print("["); Serial.print(tag); Serial.print("] X-Api-Key=");
+  Serial.println(chaveMascarada());
+  Serial.print("[REDE][antes-da-chamada] wifi_status=");
+  Serial.print((int)WiFi.status());
+  Serial.print(" conectado=");
+  Serial.print(WiFi.status() == WL_CONNECTED ? "SIM" : "NAO");
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print(" ssid="); Serial.print(WiFi.SSID());
+    Serial.print(" ip_local="); Serial.print(WiFi.localIP());
+    Serial.print(" gateway="); Serial.print(WiFi.gatewayIP());
+    Serial.print(" dns="); Serial.print(WiFi.dnsIP());
+    Serial.print(" rssi="); Serial.print(WiFi.RSSI()); Serial.print("dBm");
+  }
+  Serial.println();
+}
+
+void logResultadoHttp(const char* tag, int code, unsigned long inicioMs) {
+  Serial.print("["); Serial.print(tag); Serial.print("] codigo=");
+  Serial.print(code);
+  Serial.print(" tempo_ms=");
+  Serial.println(millis() - inicioMs);
+  if (code < 0) {
+    Serial.print("["); Serial.print(tag);
+    Serial.println("][DICA] erro de transporte/conexao recusada: confira celular na MESMA rede Wi-Fi, LN Pocket Droid rodando, IP local correto, porta 5000 e http (sem s). IP Tailscale 100.x nao e alcancavel pela placa.");
+  }
+}
+
 /* --- PERSISTÊNCIA DAS CONFIGS LNBITS + PIN BT (NVS) --- */
 // Carrega URL/key/PIN salvos no NVS. Se não existirem (ou forem inválidos),
 // mantém os valores hardcoded do topo do arquivo.
@@ -533,36 +603,53 @@ void carregarConfigLNbits() {
   Preferences prefs;
   if (!prefs.begin("kixpos", true)) { // somente leitura
     Serial.println("[CONFIG] NVS indisponivel; mantendo valores hardcoded.");
+    lnbits_url = normalizarUrlPagamentos(lnbits_url);
+    lnbits_wallet_url = derivarUrlWallet(lnbits_url);
     return;
   }
 
   String url = prefs.getString("lnbits_url", "");
   String key = prefs.getString("lnbits_key", "");
   String pin = prefs.getString("bt_pin", "1234");
+  int cfgVer = prefs.getInt("cfg_ver", 0);
   prefs.end();
 
   url.trim();
   key.trim();
   pin.trim();
 
-  if (url.length() > 0 && url.startsWith("http")) {
-    lnbits_url = url;
-  }
-  if (key.length() > 0) {
-    lnbits_api_key = key;
-  }
   if (pin.length() >= 1 && pin.length() <= 16) {
     bt_pin = pin;
   }
 
+  if (cfgVer < 1) {
+    // Migracao unica p/ os padroes do LN Pocket Droid. Preserva o Wi-Fi
+    // (credenciais do WiFiManager ficam em outro namespace) e o PIN BT.
+    lnbits_url = LNBITS_URL_PADRAO;
+    lnbits_api_key = LNBITS_API_KEY_PADRAO;
+    lnbits_wallet_url = derivarUrlWallet(lnbits_url);
+    Serial.println("[CONFIG] Migracao cfg_ver=1: padroes LN Pocket Droid gravados (Wi-Fi preservado).");
+    salvarConfigLNbits();
+  } else {
+    if (url.length() > 0 && url.startsWith("http")) {
+      lnbits_url = normalizarUrlPagamentos(url);
+    }
+    if (key.length() > 0) {
+      lnbits_api_key = key;
+    }
+    lnbits_wallet_url = derivarUrlWallet(lnbits_url);
+  }
+
   Serial.println("[CONFIG] Config carregada do NVS:");
   Serial.print("  URL: "); Serial.println(lnbits_url);
-  Serial.print("  KEY: "); Serial.println(lnbits_api_key);
+  Serial.print("  KEY: "); Serial.println(chaveMascarada());
   Serial.print("  PIN BT: "); Serial.println(bt_pin);
 }
 
 // Grava URL/key/PIN atuais no NVS.
 void salvarConfigLNbits() {
+  lnbits_url = normalizarUrlPagamentos(lnbits_url);
+  lnbits_wallet_url = derivarUrlWallet(lnbits_url);
   Preferences prefs;
   if (!prefs.begin("kixpos", false)) { // leitura/escrita
     Serial.println("[CONFIG] Nao foi possivel abrir NVS para gravacao.");
@@ -572,6 +659,7 @@ void salvarConfigLNbits() {
   prefs.putString("lnbits_url", lnbits_url);
   prefs.putString("lnbits_key", lnbits_api_key);
   prefs.putString("bt_pin", bt_pin);
+  prefs.putInt("cfg_ver", 1);
   prefs.end();
 
   Serial.println("[CONFIG] Config salva no NVS.");
@@ -637,8 +725,13 @@ bool prepararHTTP(HTTPClient& http, const String& url, WiFiClient& plain, WiFiCl
 // operação TLS/HTTPS (invoice, saldo, checagem). Quando avisarVoltar10s é true
 // (operação vinda do BT), avisa o cliente para se reconectar em 10s; senão, o
 // usuário deve tocar no botão BT para religar manualmente.
-void desligarBTParaTLS(bool avisarVoltar10s) {
+void desligarBTParaTLS(bool avisarVoltar10s, const String& url) {
   if (!btHabilitado) return;
+  String alvo = url.length() > 0 ? url : lnbits_url;
+  if (!alvo.startsWith("https://")) {
+    Serial.println("[BT] Mantido ligado: chamada HTTP sem TLS (ex.: LN Pocket Droid local).");
+    return;
+  }
 
   if (SerialBT.hasClient()) {
     SerialBT.println("\n[BT] Operacao segura (TLS) detectada.");
@@ -702,6 +795,12 @@ void agendarResultadoBT(const String& msg) {
 
 void checkBalance(bool origemBT) {
   Serial.println("\n[WALLET] Iniciando consulta de saldo...");
+  if (servidorEhLnPocketDroid()) {
+    Serial.println("[WALLET] Saldo NAO suportado no LN Pocket Droid (receive-only, sem rota /api/v1/wallet). Invoice/check funcionam normalmente.");
+    desenharTelaErro("SALDO N/D", "LN Pocket Droid");
+    if (origemBT) agendarResultadoBT("[BT] Saldo nao suportado no LN Pocket Droid (receive-only).");
+    return;
+  }
 
   if (WiFi.status() != WL_CONNECTED) {
     Serial.println("[WALLET][ERRO] Wi-Fi desconectado.");
@@ -710,7 +809,7 @@ void checkBalance(bool origemBT) {
     return;
   }
 
-  desligarBTParaTLS(origemBT);   // libera heap antes do HTTPS
+  desligarBTParaTLS(origemBT, lnbits_wallet_url);   // libera heap antes do HTTPS
   if (origemBT) {
     btAutoReligarEm = millis() + 10000;   // religa o BT sozinho após a consulta
   }
@@ -721,6 +820,7 @@ void checkBalance(bool origemBT) {
 
   Serial.print("[WALLET] GET ");
   Serial.println(lnbits_wallet_url);
+  logRedeAntesChamada("WALLET");
 
   if (!prepararHTTP(http, lnbits_wallet_url, plain, secure, 15000)) {
     Serial.println("[WALLET][ERRO] http.begin() falhou.");
@@ -732,7 +832,9 @@ void checkBalance(bool origemBT) {
   http.addHeader("X-Api-Key", lnbits_api_key);
 
   Serial.println("[WALLET] Enviando requisicao...");
+  unsigned long inicioHttp = millis();
   int code = http.GET();
+  logResultadoHttp("WALLET", code, inicioHttp);
 
   Serial.print("[WALLET] HTTP status: ");
   Serial.println(code);
@@ -815,8 +917,10 @@ void createInvoice(int sats) {
   WiFiClientSecure secure;
   HTTPClient http;
 
+  lnbits_url = normalizarUrlPagamentos(lnbits_url);
   Serial.print("[INVOICE] Endpoint: ");
   Serial.println(lnbits_url);
+  logRedeAntesChamada("INVOICE");
 
   if (!prepararHTTP(http, lnbits_url, plain, secure, 20000)) {
     Serial.println("[INVOICE][ERRO] http.begin() falhou.");
@@ -833,7 +937,9 @@ void createInvoice(int sats) {
   Serial.println(payload);
   Serial.println("[INVOICE] Enviando POST...");
 
+  unsigned long inicioHttp = millis();
   int httpCode = http.POST(payload);
+  logResultadoHttp("INVOICE", httpCode, inicioHttp);
 
   Serial.print("[INVOICE] HTTP status: ");
   Serial.println(httpCode);
@@ -920,10 +1026,11 @@ void manualCheck(bool origemBT) {
   WiFiClientSecure secure;
   HTTPClient http;
 
-  String checkUrl = lnbits_url + "/" + current_payment_hash;
+  String checkUrl = normalizarUrlPagamentos(lnbits_url) + "/" + current_payment_hash;
 
   Serial.print("[CHECK] GET ");
   Serial.println(checkUrl);
+  logRedeAntesChamada("CHECK");
 
   if (!prepararHTTP(http, checkUrl, plain, secure, 15000)) {
     Serial.println("[CHECK][ERRO] http.begin() falhou.");
@@ -935,7 +1042,9 @@ void manualCheck(bool origemBT) {
   http.addHeader("X-Api-Key", lnbits_api_key);
 
   Serial.println("[CHECK] Enviando GET...");
+  unsigned long inicioHttp = millis();
   int code = http.GET();
+  logResultadoHttp("CHECK", code, inicioHttp);
 
   Serial.print("[CHECK] HTTP status: ");
   Serial.println(code);
@@ -1002,7 +1111,7 @@ void verificarPagamentoSilencioso() {
   WiFiClientSecure secure;
   HTTPClient http;
 
-  String checkUrl = lnbits_url + "/" + current_payment_hash;
+  String checkUrl = normalizarUrlPagamentos(lnbits_url) + "/" + current_payment_hash;
 
   if (!prepararHTTP(http, checkUrl, plain, secure, 12000)) {
     Serial.println("[AUTO-CHECK][ERRO] http.begin() falhou.");
@@ -1011,7 +1120,9 @@ void verificarPagamentoSilencioso() {
 
   http.addHeader("X-Api-Key", lnbits_api_key);
 
+  unsigned long inicioHttp = millis();
   int code = http.GET();
+  if (code < 0) logResultadoHttp("AUTO-CHECK", code, inicioHttp);
 
   if (code == 200) {
     String raw = http.getString();
